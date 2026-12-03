@@ -1,0 +1,164 @@
+# Baut mit nxnative eine unsignierte IPA aus Spiel-NSPs, die in Google Drive liegen,
+# und lädt die fertige IPA wieder nach Google Drive hoch.
+#
+# Benötigte Secrets (Settings → Secrets and variables → Actions):
+#   PROD_KEYS    – kompletter Inhalt der prod.keys
+#   RCLONE_CONF  – kompletter Inhalt der rclone.conf mit einem Google-Drive-Remote namens "gdrive"
+name: IPA bauen
+
+on:
+  workflow_dispatch:
+    inputs:
+      drive_folder:
+        description: 'Ordner in Google Drive mit den NSPs (Spiel + Update)'
+        default: 'nxnative'
+        required: true
+      language:
+        description: 'Spielsprache (z. B. de, en-GB)'
+        default: 'de'
+        required: true
+      romfs:
+        description: 'bundle = alles in einer IPA, separate = Spieldaten getrennt'
+        type: choice
+        options: [bundle, separate]
+        default: bundle
+      nxnative_ref:
+        description: 'nxnative-Version (Branch, Tag oder Commit)'
+        default: 'main'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-ipa
+  cancel-in-progress: false
+
+env:
+  # Xcode 27.2 wie von nxnative verlangt (auf dem GitHub-Image "xcode-27")
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  GAMES: ${{ github.workspace }}/../games
+  KEYS: ${{ github.workspace }}/../keys/prod.keys
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 300
+    steps:
+      - name: Speicherplatz vorher
+        run: df -h / ; sysctl -n hw.memsize | awk '{print $1/1073741824 " GB RAM"}'
+
+      - name: Platz schaffen (Simulatoren, Android, .NET usw. entfernen)
+        run: |
+          set +e
+          xcrun simctl delete all 2>/dev/null
+          sudo rm -rf ~/Library/Developer/CoreSimulator /Library/Developer/CoreSimulator/Volumes 2>/dev/null
+          for r in $(xcrun simctl runtime list -j 2>/dev/null | python3 -c 'import json,sys; print(" ".join(json.load(sys.stdin).keys()))' 2>/dev/null); do
+            sudo xcrun simctl runtime delete "$r" 2>/dev/null
+          done
+          sudo rm -rf "$ANDROID_HOME" ~/Library/Android /usr/local/share/dotnet ~/.dotnet \
+                      ~/.ghcup ~/hostedtoolcache/CodeQL /Users/runner/hostedtoolcache/CodeQL \
+                      /usr/local/lib/node_modules ~/Library/Caches/Homebrew 2>/dev/null
+          # Andere Xcode-Versionen als 27.2 entfernen
+          for x in /Applications/Xcode*.app; do
+            case "$x" in */Xcode_27.2.app) ;; *) [ -L "$x" ] || sudo rm -rf "$x";; esac
+          done
+          df -h /
+
+      - name: Xcode prüfen
+        run: |
+          xcodebuild -version
+          ls "$DEVELOPER_DIR/Platforms" | grep -i iphoneos
+
+      - name: nxnative holen
+        uses: actions/checkout@v4
+        with:
+          repository: seedds/nxnative
+          ref: ${{ inputs.nxnative_ref }}
+          path: nxnative
+          persist-credentials: false
+
+      - name: Python 3.13 (arm64)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: arm64
+
+      - name: Werkzeuge installieren
+        run: |
+          xcodebuild -downloadComponent MetalToolchain
+          brew install xcodegen zstd glslang rclone
+          python3 -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+
+      - name: prod.keys und rclone einrichten
+        env:
+          PROD_KEYS: ${{ secrets.PROD_KEYS }}
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+        run: |
+          if [ -z "$PROD_KEYS" ]; then echo "::error::Secret PROD_KEYS fehlt"; exit 1; fi
+          if [ -z "$RCLONE_CONF" ]; then echo "::error::Secret RCLONE_CONF fehlt"; exit 1; fi
+          mkdir -p "$(dirname "$KEYS")" ~/.config/rclone
+          printf '%s\n' "$PROD_KEYS" > "$KEYS"
+          printf '%s\n' "$RCLONE_CONF" > ~/.config/rclone/rclone.conf
+          chmod 600 "$KEYS" ~/.config/rclone/rclone.conf
+          rclone lsf "gdrive:${{ inputs.drive_folder }}" --max-depth 1
+
+      - name: Spiel aus Google Drive laden
+        run: |
+          mkdir -p "$GAMES"
+          rclone copy "gdrive:${{ inputs.drive_folder }}" "$GAMES" \
+            --include "*.{nsp,NSP,nsz,NSZ,xci,XCI,xcz,XCZ}" --max-depth 1 \
+            --transfers 2 --drive-chunk-size 128M --progress --stats-one-line --stats 30s
+          ls -la "$GAMES"
+          df -h /
+
+      - name: IPA bauen (dauert 30–60+ Minuten)
+        working-directory: nxnative
+        run: |
+          extra=""
+          # "separate" braucht die entpackten Dateien (RomFS.img), sonst Platz sparen
+          [ "${{ inputs.romfs }}" = "bundle" ] && extra="--no-keep-extracted"
+          python3 scripts/build_ipa_from_nsp.py "$GAMES" -k "$KEYS" \
+            --platform ios \
+            --romfs "${{ inputs.romfs }}" \
+            --language "${{ inputs.language }}" \
+            --no-heap-check \
+            $extra \
+            --progress lines
+
+      - name: Ergebnis prüfen
+        if: always()
+        run: |
+          df -h /
+          find "$GAMES" -maxdepth 3 \( -name '*.ipa' -o -name 'RomFS.img' -o -name 'romfs.img' \) -exec ls -lh {} \;
+
+      - name: IPA nach Google Drive hochladen
+        run: |
+          set -e
+          OUT="gdrive:${{ inputs.drive_folder }}/fertig"
+          found=0
+          while IFS= read -r f; do
+            found=1
+            rclone copy "$f" "$OUT" --drive-chunk-size 128M --progress --stats-one-line --stats 30s
+          done < <(find "$GAMES" -maxdepth 1 -name '*.ipa')
+          if [ "${{ inputs.romfs }}" = "separate" ]; then
+            img=$(find "$GAMES" -path '*extract/*/RomFS.img' | head -n1)
+            [ -n "$img" ] && rclone copyto "$img" "$OUT/romfs.img" --drive-chunk-size 128M --progress
+          fi
+          [ "$found" = 1 ] || { echo "::error::Keine IPA gefunden"; exit 1; }
+          rclone lsl "$OUT"
+
+      - name: Build-Logs sichern
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            ${{ env.GAMES }}/*_build/logs/
+            ${{ env.GAMES }}/*_survey/
+          retention-days: 3
+          if-no-files-found: ignore
+
+      - name: Aufräumen
+        if: always()
+        run: rm -f "$KEYS" ~/.config/rclone/rclone.conf
