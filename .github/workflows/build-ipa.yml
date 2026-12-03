@@ -104,10 +104,16 @@ jobs:
             printf '%s\n' "$PROD_KEYS" > "$KEYS"
           else
             # Ohne Secret: prod.keys aus demselben Drive-Ordner holen (Name egal, Hauptsache *.keys)
-            key=$(rclone lsf "gdrive:${{ inputs.drive_folder }}" --max-depth 1 --include "prod.keys" --ignore-case | head -n1)
-            [ -n "$key" ] || key=$(rclone lsf "gdrive:${{ inputs.drive_folder }}" --max-depth 1 --include "*.keys" --ignore-case | head -n1)
-            if [ -z "$key" ]; then echo "::error::Weder Secret PROD_KEYS noch eine prod.keys im Drive-Ordner gefunden"; exit 1; fi
-            rclone copyto "gdrive:${{ inputs.drive_folder }}/$key" "$KEYS"
+            # Erst im Spiel-Ordner suchen, sonst im Ordner "nxnative" (dort liegt sie seit Mario)
+            src=""
+            for dir in "${{ inputs.drive_folder }}" nxnative; do
+              key=$(rclone lsf "gdrive:$dir" --max-depth 1 --include "*.keys" --ignore-case 2>/dev/null | grep -i '^prod.keys$' | head -n1)
+              [ -n "$key" ] || key=$(rclone lsf "gdrive:$dir" --max-depth 1 --include "*.keys" --ignore-case 2>/dev/null | head -n1)
+              if [ -n "$key" ]; then src="$dir/$key"; break; fi
+            done
+            if [ -z "$src" ]; then echo "::error::Weder Secret PROD_KEYS noch eine prod.keys in Drive gefunden"; exit 1; fi
+            echo "prod.keys aus gdrive:$src"
+            rclone copyto "gdrive:$src" "$KEYS"
           fi
           chmod 600 "$KEYS"
           grep -qi "header_key\|master_key_00" "$KEYS" || { echo "::error::prod.keys sieht ungültig aus"; exit 1; }
