@@ -163,16 +163,13 @@ jobs:
           [ "$found" = 1 ] || { echo "::error::Keine IPA gefunden"; exit 1; }
           rclone lsl "$OUT"
 
-      - name: Build-Logs sichern
+      # Bei einem Fehler die Build-Logs nach Drive (nicht als öffentliches Artefakt)
+      - name: Build-Logs nach Drive sichern
         if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-logs
-          path: |
-            ${{ env.GAMES }}/*_build/logs/
-            ${{ env.GAMES }}/*_survey/
-          retention-days: 3
-          if-no-files-found: ignore
+        run: |
+          for d in "$GAMES"/*_build/logs; do
+            [ -d "$d" ] && rclone copy "$d" "gdrive:${{ inputs.drive_folder }}/logs" || true
+          done
 
       - name: Aufräumen
         if: always()

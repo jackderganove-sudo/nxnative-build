@@ -24,4 +24,4 @@ auf den Apple-silicon-Runnern von GitHub Actions (Image `xcode-27`, Xcode 27.2).
 Actions → **IPA bauen** → Run workflow. Nach 30–90 Minuten liegt die IPA in Drive unter `nxnative/fertig/`.
 
 Installieren mit Sideloadly, AltStore oder LiveContainer; „Increased Memory Limit“ aktivieren, falls angeboten.
-Bei einem Fehler hängen die Logs als Artefakt `build-logs` am Lauf.
+Bei einem Fehler landen die Build-Logs in Drive unter `<ordner>/logs/`.
