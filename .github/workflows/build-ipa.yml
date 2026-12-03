@@ -2,7 +2,7 @@
 # und lädt die fertige IPA wieder nach Google Drive hoch.
 #
 # Benötigte Secrets (Settings → Secrets and variables → Actions):
-#   PROD_KEYS    – kompletter Inhalt der prod.keys
+#   PROD_KEYS    – optional: Inhalt der prod.keys (sonst wird prod.keys aus dem Drive-Ordner geholt)
 #   RCLONE_CONF  – kompletter Inhalt der rclone.conf mit einem Google-Drive-Remote namens "gdrive"
 name: IPA bauen
 
@@ -95,13 +95,22 @@ jobs:
           PROD_KEYS: ${{ secrets.PROD_KEYS }}
           RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
         run: |
-          if [ -z "$PROD_KEYS" ]; then echo "::error::Secret PROD_KEYS fehlt"; exit 1; fi
           if [ -z "$RCLONE_CONF" ]; then echo "::error::Secret RCLONE_CONF fehlt"; exit 1; fi
           mkdir -p "$(dirname "$KEYS")" ~/.config/rclone
-          printf '%s\n' "$PROD_KEYS" > "$KEYS"
           printf '%s\n' "$RCLONE_CONF" > ~/.config/rclone/rclone.conf
-          chmod 600 "$KEYS" ~/.config/rclone/rclone.conf
+          chmod 600 ~/.config/rclone/rclone.conf
           rclone lsf "gdrive:${{ inputs.drive_folder }}" --max-depth 1
+          if [ -n "$PROD_KEYS" ]; then
+            printf '%s\n' "$PROD_KEYS" > "$KEYS"
+          else
+            # Ohne Secret: prod.keys aus demselben Drive-Ordner holen (Name egal, Hauptsache *.keys)
+            key=$(rclone lsf "gdrive:${{ inputs.drive_folder }}" --max-depth 1 --include "prod.keys" --ignore-case | head -n1)
+            [ -n "$key" ] || key=$(rclone lsf "gdrive:${{ inputs.drive_folder }}" --max-depth 1 --include "*.keys" --ignore-case | head -n1)
+            if [ -z "$key" ]; then echo "::error::Weder Secret PROD_KEYS noch eine prod.keys im Drive-Ordner gefunden"; exit 1; fi
+            rclone copyto "gdrive:${{ inputs.drive_folder }}/$key" "$KEYS"
+          fi
+          chmod 600 "$KEYS"
+          grep -qi "header_key\|master_key_00" "$KEYS" || { echo "::error::prod.keys sieht ungültig aus"; exit 1; }
 
       - name: Spiel aus Google Drive laden
         run: |

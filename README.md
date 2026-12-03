@@ -16,7 +16,7 @@ auf den Apple-silicon-Runnern von GitHub Actions (Image `xcode-27`, Xcode 27.2).
    Den kompletten Inhalt kopieren.
 2. **Secrets anlegen:** Repo → Settings → Secrets and variables → Actions → New repository secret
    - `RCLONE_CONF` = Inhalt der rclone.conf
-   - `PROD_KEYS` = Inhalt der prod.keys
+   - `PROD_KEYS` = Inhalt der prod.keys (optional – alternativ prod.keys in den Drive-Ordner legen)
 3. **Spiel in Drive:** Ordner `nxnative` mit der Spiel-NSP und dem Update-NSP.
 
 ## Bauen
